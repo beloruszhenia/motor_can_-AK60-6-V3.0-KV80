@@ -15,6 +15,25 @@ python3 test_ak60_protocol.py
 
 Очікується: `test_ak60_protocol: all checks OK` (перевірка EID, payload, MIT, розбір телеметрії).
 
+### Два демо: Servo (типи 0–6) і MIT (тип 8)
+
+Один CAN-транспорт; різні **формати команд** (див. [../docs/CAN_PROTOCOL_AK60-6_V3_KV80.md](../docs/CAN_PROTOCOL_AK60-6_V3_KV80.md)):
+
+| Скрипт | Протокол у сенсі демо |
+|--------|------------------------|
+| `demo_servo_can.py` | Servo: `SET_RPM`, `SET_POS_SPD`, … **без** `SET_MIT` |
+| `demo_mit_can.py` | MIT: лише `SET_MIT` (імпеданс / v_des / t_ff) |
+
+Приклади:
+
+```bash
+python3 demo_servo_can.py --channel can0 --mode hold_rpm --hold-rpm 100
+python3 demo_servo_can.py --channel can0 --mode pos_spd --pos 180 --spd 2000 --rpa 2000
+python3 demo_mit_can.py --channel can0 --mode sweep_p --amp 0.3 --kp 20 --kd 0.5
+```
+
+`demo_two_motors.py` лишається комбінованим (кілька режимів у одному файлі).
+
 ## WSL2 (Windows)
 
 Повна інструкція кроками **1 → 2 → 3**: **[WSL_1_2_3.md](WSL_1_2_3.md)** (Windows usbipd → підняти `can0` → Python / демо).

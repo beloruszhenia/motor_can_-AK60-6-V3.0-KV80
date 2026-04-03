@@ -16,33 +16,11 @@ from ak60_can import (
     status_extended_id,
     describe_id,
 )
+from bus_common import open_bus, print_windows_socketcan_help
 
 # За замовчуванням: перший привод CAN_ID=104, другий CAN_ID=105 (CubeMars controller_id).
 DEFAULT_MOTOR1_CAN_ID = 104
 DEFAULT_MOTOR2_CAN_ID = 105
-
-
-def open_bus(interface: str, channel: str, bitrate: int) -> can.Bus:
-    """Open python-can Bus. Bitrate applies to socketcan, slcan, and similar."""
-    kwargs: dict = {"interface": interface, "channel": channel}
-    if interface in ("socketcan", "socketcan_fd", "slcan"):
-        kwargs["bitrate"] = bitrate
-    return can.interface.Bus(**kwargs)
-
-
-def print_windows_socketcan_help() -> None:
-    print(
-        "SocketCAN (--interface socketcan, --channel can0) працює лише в Linux.\n"
-        "У нативному Windows цей режим недоступний (WinError 10047 / incompatible protocol).\n\n"
-        "Варіанти:\n"
-        "  1) WSL2 + Ubuntu: підключіть UCAN USB, у WSL2 увімкніть usbipd і драйвер gs_usb, "
-        "потім: sudo ip link set can0 up type can bitrate 1000000\n"
-        "  2) Якщо адаптер видно як COM-порт (прошивка SLCAN): "
-        "python demo_two_motors.py --interface slcan --channel COM3 --bitrate 1000000\n"
-        "  3) Інший адаптер з підтримкою python-can на Windows (PCAN, IXXAT тощо) — див. "
-        "https://python-can.readthedocs.io/en/stable/interfaces.html\n",
-        file=sys.stderr,
-    )
 
 
 def run_listen(bus: can.Bus, motors: list[int], duration: float) -> None:
@@ -91,6 +69,31 @@ def run_mit_ff(bus: can.Bus, m1: int, m2: int, t_ff: float, count: int) -> None:
         time.sleep(0.05)
 
 
+def run_hold_rpm(
+    bus: can.Bus, m1: int, m2: int, rpm1: float, rpm2: float, duration_s: float
+) -> None:
+    """Constant speed (no sine); easier to see rotation than sweep_rpm near zero-crossings."""
+    deadline = time.monotonic() + duration_s
+    n = 0
+    while time.monotonic() < deadline:
+        bus.send(build_set_rpm(m1, rpm1))
+        bus.send(build_set_rpm(m2, rpm2))
+        msg = bus.recv(timeout=0.01)
+        if msg and msg.is_extended_id and n % 25 == 0:
+            for mid in (m1, m2):
+                if msg.arbitration_id != status_extended_id(mid):
+                    continue
+                st = parse_motor_status_servo(mid, msg)
+                if st:
+                    print(
+                        f"motor {mid}: pos={st.pos:.2f} spd={st.spd:.1f} "
+                        f"I={st.current_a:.2f}A err=0x{st.error_code:02X}"
+                    )
+                break
+        time.sleep(0.02)
+        n += 1
+
+
 def main() -> int:
     p = argparse.ArgumentParser(description="AK60 dual-motor CAN demo (extended frames)")
     p.add_argument(
@@ -118,11 +121,18 @@ def main() -> int:
     )
     p.add_argument(
         "--mode",
-        choices=("init_only", "sweep_rpm", "mit_ff", "listen"),
+        choices=("init_only", "sweep_rpm", "hold_rpm", "mit_ff", "listen"),
         default="sweep_rpm",
     )
     p.add_argument("--period", type=float, default=4.0)
     p.add_argument("--rpm-max", type=float, default=30.0)
+    p.add_argument(
+        "--hold-rpm",
+        type=float,
+        default=120.0,
+        help="hold_rpm: target |RPM| for motor1; motor2 gets the opposite sign (antiphase).",
+    )
+    p.add_argument("--hold-duration", type=float, default=4.0)
     p.add_argument("--loops", type=int, default=200)
     p.add_argument("--t-ff", type=float, default=0.2)
     p.add_argument("--mit-count", type=int, default=40)
@@ -131,7 +141,7 @@ def main() -> int:
     m1, m2 = args.motor1 & 0xFF, args.motor2 & 0xFF
 
     if sys.platform == "win32" and args.interface == "socketcan":
-        print_windows_socketcan_help()
+        print_windows_socketcan_help("demo_two_motors.py")
         return 1
 
     bus = None
@@ -140,7 +150,7 @@ def main() -> int:
     except Exception as e:
         print("Failed to open CAN bus:", e, file=sys.stderr)
         if sys.platform == "win32":
-            print_windows_socketcan_help()
+            print_windows_socketcan_help("demo_two_motors.py")
         else:
             print(
                 "Linux: sudo ip link set",
@@ -167,6 +177,17 @@ def main() -> int:
         if args.mode == "mit_ff":
             print(f"MIT feedforward: motors {m1},{m2}, t_ff=±{args.t_ff}")
             run_mit_ff(bus, m1, m2, args.t_ff, args.mit_count)
+            return 0
+        if args.mode == "hold_rpm":
+            r = args.hold_rpm
+            print(
+                f"hold_rpm: motors {m1},{m2}, rpm1={r:+.1f} rpm2={-r:+.1f}, "
+                f"{args.hold_duration}s (decoded status ~every 0.5s)"
+            )
+            run_hold_rpm(bus, m1, m2, r, -r, args.hold_duration)
+            bus.send(build_set_rpm(m1, 0))
+            bus.send(build_set_rpm(m2, 0))
+            print("Stopped (RPM=0).")
             return 0
         print(f"sweep_rpm: motors {m1},{m2}, peak={args.rpm_max} RPM, period={args.period}s")
         run_sweep_rpm(bus, m1, m2, args.period, args.rpm_max, args.loops)
